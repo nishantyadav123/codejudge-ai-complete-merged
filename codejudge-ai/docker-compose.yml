@@ -1,0 +1,57 @@
+# Brings up the whole stack — MongoDB, the Express API, and the built
+# React app served by nginx — with a single `docker compose up`.
+#
+# Before running this:
+#   1. cp server/.env.example server/.env
+#   2. Fill in GEMINI_API_KEY and JUDGE0_API_KEY (and JWT_SECRET) in that file.
+#   3. docker compose up --build
+#
+# MONGO_URI and CLIENT_URL below intentionally override whatever is in
+# server/.env — inside Docker's network, the database is reachable at
+# the service name `mongo`, not `127.0.0.1`, and the browser's origin is
+# whatever host/port the client container is published on.
+
+services:
+  mongo:
+    image: mongo:7
+    container_name: codejudge-mongo
+    restart: unless-stopped
+    ports:
+      - '27017:27017'
+    volumes:
+      - mongo_data:/data/db
+    healthcheck:
+      test: ['CMD', 'mongosh', '--eval', "db.adminCommand('ping')"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  server:
+    build: ./server
+    container_name: codejudge-server
+    restart: unless-stopped
+    env_file:
+      - ./server/.env
+    environment:
+      MONGO_URI: mongodb://mongo:27017/codejudge-ai
+      CLIENT_URL: http://localhost
+    depends_on:
+      mongo:
+        condition: service_healthy
+    ports:
+      - '5000:5000' # exposed for direct API testing; the client talks to it via nginx instead
+    volumes:
+      - server_uploads:/app/uploads
+
+  client:
+    build: ./client
+    container_name: codejudge-client
+    restart: unless-stopped
+    depends_on:
+      - server
+    ports:
+      - '80:80'
+
+volumes:
+  mongo_data:
+  server_uploads:
