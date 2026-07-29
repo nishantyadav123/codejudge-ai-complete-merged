@@ -42,7 +42,8 @@ export default function EditorPage() {
         toast(execResult.status, { icon: '⚠️' });
       }
     } catch (error) {
-      const message = error.response?.data?.message || 'Could not run code. Please try again.';
+      const message =
+        error.response?.data?.message || error.message || 'Could not run code. Please try again.';
       toast.error(message);
     } finally {
       setIsRunning(false);
@@ -65,7 +66,7 @@ export default function EditorPage() {
       toast.success(`Review ready — scored ${aiReview.score}/100`);
     } catch (error) {
       const message =
-        error.response?.data?.message || 'Could not analyze code. Please try again.';
+        error.response?.data?.message || error.message || 'Could not analyze code. Please try again.';
       toast.error(message);
     } finally {
       setIsAnalyzing(false);

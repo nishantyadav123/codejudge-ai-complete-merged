@@ -12,11 +12,31 @@ const axios = require('axios');
  * instead of the request just hanging.
  */
 
-const BASE_URL = (process.env.JUDGE0_API_URL || 'https://judge0-ce.p.rapidapi.com').replace(
-  /\/+$/,
-  ''
+function normalizeEnvValue(value) {
+  const trimmed = typeof value === 'string' ? value.trim() : '';
+  if (!trimmed || trimmed.startsWith('your_')) {
+    return undefined;
+  }
+  return trimmed;
+}
+
+const CONFIGURED_BASE_URL = normalizeEnvValue(process.env.JUDGE0_API_URL);
+const RAPIDAPI_HOST = normalizeEnvValue(process.env.JUDGE0_API_HOST);
+const RAPIDAPI_KEY = normalizeEnvValue(process.env.JUDGE0_API_KEY);
+
+const useRapidApi = Boolean(
+  CONFIGURED_BASE_URL?.includes('rapidapi.com') && RAPIDAPI_KEY
 );
 
+const BASE_URL = (
+  useRapidApi
+    ? CONFIGURED_BASE_URL
+    : CONFIGURED_BASE_URL && !CONFIGURED_BASE_URL.includes('rapidapi.com')
+    ? CONFIGURED_BASE_URL
+    : 'https://ce.judge0.com'
+)
+  .trim()
+  .replace(/\/+$/, '');
 const POLL_INTERVAL_MS = 1000;
 const MAX_POLL_ATTEMPTS = 15; // ~15s ceiling before we give up and report a timeout
 const REQUEST_TIMEOUT_MS = 10000;
@@ -26,14 +46,19 @@ const REQUEST_TIMEOUT_MS = 10000;
 // answer, error, timeout, etc).
 const PENDING_STATUS_IDS = new Set([1, 2]);
 
-function buildHeaders() {
-  const headers = { 'Content-Type': 'application/json' };
+function isRapidApiConfigured() {
+  return BASE_URL.includes('rapidapi.com') || RAPIDAPI_HOST?.includes('rapidapi.com');
+}
 
-  // Only present when using RapidAPI's hosted Judge0 — a self-hosted
-  // instance typically needs no auth at all.
-  if (process.env.JUDGE0_API_KEY) {
-    headers['X-RapidAPI-Key'] = process.env.JUDGE0_API_KEY;
-    headers['X-RapidAPI-Host'] = process.env.JUDGE0_API_HOST || 'judge0-ce.p.rapidapi.com';
+function buildHeaders() {
+  const headers = {
+    'Content-Type': 'application/json',
+    Accept: 'application/json',
+  };
+
+  if (useRapidApi) {
+    headers['X-RapidAPI-Key'] = RAPIDAPI_KEY;
+    headers['X-RapidAPI-Host'] = RAPIDAPI_HOST || 'judge0-ce.p.rapidapi.com';
   }
 
   return headers;
@@ -86,6 +111,12 @@ async function createSubmission({ languageId, sourceCode, stdin }) {
 
     return data.token;
   } catch (error) {
+    console.error('[Judge0 submit error]', {
+      url: `${BASE_URL}/submissions`,
+      status: error.response?.status,
+      responseData: error.response?.data,
+      message: error.message,
+    });
     throw translateJudge0Error(error, 'submit');
   }
 }
@@ -103,6 +134,12 @@ async function pollSubmission(token) {
       });
       result = data;
     } catch (error) {
+      console.error('[Judge0 poll error]', {
+        url: `${BASE_URL}/submissions/${token}`,
+        status: error.response?.status,
+        responseData: error.response?.data,
+        message: error.message,
+      });
       throw translateJudge0Error(error, 'poll');
     }
 
@@ -132,14 +169,32 @@ async function pollSubmission(token) {
 }
 
 function translateJudge0Error(error, stage) {
-  // Surface Judge0/RapidAPI's own error message when present so
-  // misconfiguration (bad key, wrong host) is easy to diagnose.
-  const rapidApiMessage = error.response?.data?.message || error.response?.data?.error;
-  const wrapped = new Error(
-    rapidApiMessage ||
-      `Could not reach the Judge0 code execution service while trying to ${stage} code. ${error.message}`
-  );
-  wrapped.statusCode = error.response?.status && error.response.status < 500 ? 502 : 503;
+  const rapidApiMessage =
+    error.response?.data?.message ||
+    error.response?.data?.error ||
+    error.response?.data?.details ||
+    error.response?.data?.detail;
+
+  let message = rapidApiMessage
+    ? `Judge0 error while trying to ${stage} code: ${rapidApiMessage}`
+    : `Could not reach the Judge0 code execution service while trying to ${stage} code. ${error.message}`;
+
+  if (rapidApiMessage?.toLowerCase().includes('subscribed')) {
+    message +=
+      ' Please verify your RapidAPI Judge0 CE subscription, ensure JUDGE0_API_KEY is correct, and confirm JUDGE0_API_HOST matches the RapidAPI host.';
+  }
+
+  if (error.response?.status === 401 || error.response?.status === 403) {
+    message += ' Authentication failed. Check your JUDGE0_API_KEY and JUDGE0_API_HOST settings.';
+  }
+
+  if (error.code === 'ECONNABORTED') {
+    message = `Judge0 request timed out while trying to ${stage} code. ${error.message}`;
+  }
+
+  const wrapped = new Error(message);
+  wrapped.statusCode =
+    error.response?.status || (error.code === 'ECONNABORTED' ? 504 : 503);
   return wrapped;
 }
 
